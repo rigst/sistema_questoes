@@ -177,6 +177,37 @@ class RecorteImagensTests(TestCase):
         # Acima de 60% da página: fundo.
         self.assertFalse(extraction._eh_figura(imagem(500), page, set()))
 
+    def test_limiar_de_lado_separa_figura_de_fragmento(self):
+        page = mock.Mock(width=600, height=800)
+
+        def imagem(largura, altura):
+            return {"x0": 0, "top": 0, "x1": largura, "bottom": altura}
+
+        self.assertTrue(extraction._eh_figura(imagem(24, 24), page, set()))
+        # Letra rasterizada: estreita, mesmo que alta (ou o contrário).
+        self.assertFalse(extraction._eh_figura(imagem(16, 22), page, set()))
+        self.assertFalse(extraction._eh_figura(imagem(16, 200), page, set()))
+        self.assertFalse(extraction._eh_figura(imagem(200, 16), page, set()))
+
+    def test_fragmento_de_texto_rasterizado_nao_vira_figura(self):
+        # Título estilizado que o gerador do PDF rasterizou letra a letra,
+        # cada letra um XObject de imagem próprio sobre a figura.
+        doc = fitz.open(stream=_pdf_com_imagens(fundo=False, figura=True))
+        page = doc[0]
+        for i in range(6):
+            x = 110 + 14 * i
+            page.insert_image(fitz.Rect(x, 120, x + 10, 132), stream=_png(10, 12, (0, 0, 0)))
+        pdf = doc.tobytes()
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        q1, q2 = questoes
+        self.assertEqual(len(q1.imagens), 1)
+        self.assertEqual(q2.imagens, [])
+        pix = fitz.Pixmap(q1.imagens[0])
+        self.assertEqual((pix.width, pix.height), (300, 200))
+
     def test_pagina_so_com_fundo_nao_gera_imagem(self):
         pdf = _pdf_com_imagens(fundo=True, figura=False)
         questoes = self._questoes(pdf)

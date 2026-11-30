@@ -60,6 +60,10 @@ CONFIANCA_MINIMA_IA = 0.55
 # Gráfico ou mapa de prova raramente passa de 40% da página; fundo e página
 # escaneada ficam perto de 100%.
 FRACAO_MAX_AREA_FIGURA = 0.6
+# Lado mínimo (pt) de uma figura. Abaixo disso é fragmento de texto que o
+# gerador do PDF rasterizou letra a letra (ENEM 2023: letras de até ~16x22pt);
+# a menor figura real da mesma prova tem ~230x145pt.
+LADO_MIN_FIGURA = 24
 
 
 @dataclass
@@ -390,10 +394,14 @@ def _eh_figura(im, page, repetidas):
 
     `page.images` lista toda imagem desenhada, inclusive a de fundo (textura,
     marca-d'água, página escaneada) — que cobre a página quase inteira e era
-    recortada como "figura" da primeira questão de cada página.
+    recortada como "figura" da primeira questão de cada página. Também
+    lista cada letra de texto rasterizado como imagem à parte.
     """
-    area = (float(im["x1"]) - float(im["x0"])) * (float(im["bottom"]) - float(im["top"]))
-    if area > FRACAO_MAX_AREA_FIGURA * float(page.width) * float(page.height):
+    largura = float(im["x1"]) - float(im["x0"])
+    altura = float(im["bottom"]) - float(im["top"])
+    if largura < LADO_MIN_FIGURA or altura < LADO_MIN_FIGURA:
+        return False
+    if largura * altura > FRACAO_MAX_AREA_FIGURA * float(page.width) * float(page.height):
         return False
     return _posicao(im) not in repetidas
 
@@ -439,8 +447,6 @@ def _recortar_imagens(pdf_bytes, questoes):
                     float(im["x1"]),
                     float(im["bottom"]),
                 )
-                if rect.is_empty or rect.width < 8 or rect.height < 8:
-                    continue
                 try:
                     pix = fitz_page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=rect)
                     dona.imagens.append(pix.tobytes("png"))
