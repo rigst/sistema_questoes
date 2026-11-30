@@ -55,6 +55,10 @@ RE_CPF = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
 RE_CID = re.compile(r"\(cid:\d+\)")
 
 CONFIANCA_MINIMA_IA = 0.55
+# Imagem que cobre mais que isso da página é fundo, não figura de questão.
+# Gráfico ou mapa de prova raramente passa de 40% da página; fundo e página
+# escaneada ficam perto de 100%.
+FRACAO_MAX_AREA_FIGURA = 0.6
 
 
 @dataclass
@@ -365,6 +369,34 @@ def _confianca_questao(texto, gabarito, forte):
 # ---------------------------------------------------------------------------
 
 
+def _posicao(im):
+    return (round(im["x0"]), round(im["top"]), round(im["x1"]), round(im["bottom"]))
+
+
+def _posicoes_repetidas(imagens_por_pagina):
+    """Posições ocupadas por imagem em pelo menos metade das páginas (e em
+    duas ou mais): timbre, logo ou marca-d'água do layout, não figura."""
+    n = len(imagens_por_pagina)
+    contagem: Counter[tuple] = Counter()
+    for imagens in imagens_por_pagina:
+        contagem.update({_posicao(im) for im in imagens})
+    limite = max(2, -(-n // 2))
+    return {pos for pos, freq in contagem.items() if freq >= limite}
+
+
+def _eh_figura(im, page, repetidas):
+    """Separa a figura da questão do fundo da página.
+
+    `page.images` lista toda imagem desenhada, inclusive a de fundo (textura,
+    marca-d'água, página escaneada) — que cobre a página quase inteira e era
+    recortada como "figura" da primeira questão de cada página.
+    """
+    area = (float(im["x1"]) - float(im["x0"])) * (float(im["bottom"]) - float(im["top"]))
+    if area > FRACAO_MAX_AREA_FIGURA * float(page.width) * float(page.height):
+        return False
+    return _posicao(im) not in repetidas
+
+
 def _recortar_imagens(pdf_bytes, questoes):
     if fitz is None:
         return
@@ -380,8 +412,10 @@ def _recortar_imagens(pdf_bytes, questoes):
         lista.sort(key=lambda q: q.top)
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        imagens_por_pagina = [page.images or [] for page in pdf.pages]
+        repetidas = _posicoes_repetidas(imagens_por_pagina)
         for pag_idx, page in enumerate(pdf.pages):
-            imagens = page.images or []
+            imagens = [im for im in imagens_por_pagina[pag_idx] if _eh_figura(im, page, repetidas)]
             if not imagens or pag_idx not in por_pagina:
                 continue
             try:

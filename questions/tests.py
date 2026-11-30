@@ -92,6 +92,98 @@ class ExtracaoTests(TestCase):
         self.assertIn("competencia", q1.enunciado)
 
 
+def _png(largura, altura, cor):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, largura, altura), False)
+    pix.set_rect(pix.irect, cor)
+    return pix.tobytes("png")
+
+
+# Figura da questão 1: 150x100pt, entre o enunciado e as alternativas.
+RECT_FIGURA = fitz.Rect(100, 110, 250, 210)
+
+
+def _pdf_com_imagens(fundo=True, figura=True, logo_repetido=False, paginas=1):
+    """PDF A4 com duas questões por página, uma figura pequena na primeira
+    e, opcionalmente, uma imagem de fundo da página inteira (marca-d'água,
+    textura de papel) e um logo repetido no mesmo lugar em toda página
+    (timbre institucional)."""
+    doc = fitz.open()
+    for p in range(paginas):
+        page = doc.new_page()
+        if fundo:
+            page.insert_image(page.rect, stream=_png(60, 85, (245, 240, 230)))
+        if logo_repetido:
+            page.insert_image(fitz.Rect(250, 350, 350, 450), stream=_png(40, 40, (30, 30, 120)))
+        n = 2 * p + 1
+        page.insert_text((50, 60), f"{n}) Observe a figura abaixo e responda.", fontsize=11)
+        if figura and p == 0:
+            page.insert_image(RECT_FIGURA, stream=_png(150, 100, (200, 30, 30)))
+        page.insert_text((50, 240), "A) a\nB) b\nC) c\nD) d\nE) e", fontsize=11)
+        page.insert_text(
+            (50, 500), f"{n + 1}) Segunda questao sem figura.\nA) a\nB) b\nC) c", fontsize=11
+        )
+    return doc.tobytes()
+
+
+class RecorteImagensTests(TestCase):
+    """O recorte de imagens ficou desativado porque, nos PDFs reais, os
+    "recortes" eram a página inteira: `page.images` do pdfplumber lista
+    também o fundo da página (marca-d'água, textura, timbre), e ele virava
+    figura da primeira questão da página."""
+
+    def _questoes(self, pdf):
+        # Só a segmentação, sem o recorte: isola o _recortar_imagens.
+        with mock.patch.object(extraction, "_recortar_imagens"):
+            return extraction.extrair(pdf, usar_ia=False).questoes
+
+    def test_fundo_da_pagina_inteira_nao_vira_figura(self):
+        pdf = _pdf_com_imagens(fundo=True, figura=True)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        q1, q2 = questoes
+        self.assertEqual(len(q1.imagens), 1)
+        self.assertEqual(q2.imagens, [])
+        # É a figura (150x100pt renderizada a 2x), e não a página.
+        pix = fitz.Pixmap(q1.imagens[0])
+        self.assertEqual((pix.width, pix.height), (300, 200))
+
+    def test_logo_repetido_em_toda_pagina_nao_vira_figura(self):
+        pdf = _pdf_com_imagens(fundo=False, figura=True, logo_repetido=True, paginas=4)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        com_imagem = {q.numero: len(q.imagens) for q in questoes if q.imagens}
+        self.assertEqual(com_imagem, {1: 1})
+
+    def test_limiar_de_area_separa_figura_grande_de_fundo(self):
+        page = mock.Mock(width=600, height=800)
+
+        def imagem(altura):
+            return {"x0": 0, "top": 0, "x1": 600, "bottom": altura}
+
+        # Meia página: um mapa ou gráfico grande ainda é figura.
+        self.assertTrue(extraction._eh_figura(imagem(400), page, set()))
+        # Acima de 60% da página: fundo.
+        self.assertFalse(extraction._eh_figura(imagem(500), page, set()))
+
+    def test_pagina_so_com_fundo_nao_gera_imagem(self):
+        pdf = _pdf_com_imagens(fundo=True, figura=False)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        self.assertTrue(all(q.imagens == [] for q in questoes))
+
+    def test_pdf_sem_imagem_extrai_igual(self):
+        res = extraction.extrair(_pdf_bytes(PDF_TEXTO), usar_ia=False)
+
+        self.assertEqual(len(res.questoes), 2)
+        self.assertTrue(all(q.imagens == [] for q in res.questoes))
+
+
 class LimpezaTextoTests(TestCase):
     def test_remove_nul_do_texto(self):
         self.assertEqual(extraction._limpar_texto("abc\x00def"), "abcdef")
