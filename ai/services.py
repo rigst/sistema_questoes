@@ -9,6 +9,7 @@ Integração com a API da Anthropic (Claude).
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from decimal import Decimal
@@ -236,18 +237,28 @@ def _texto_questao(questao, prompt_texto=None):
     return "\n".join(partes)
 
 
+def _bloco_imagem(imagem_questao):
+    """Bloco `image` (base64) com o PNG de uma ImagemQuestao. Lê pelo storage,
+    não por caminho em disco, para funcionar também com storage remoto."""
+    with imagem_questao.imagem.open("rb") as fh:
+        dados = fh.read()
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": base64.b64encode(dados).decode("ascii"),
+        },
+    }
+
+
 def montar_mensagens(questao, prompt_texto=None):
-    """Monta a mensagem de uma questão (+ prompt inline). Só texto: os recortes
-    de imagem da extração eram a página inteira/marca-d'água e inflavam a
-    entrada sem agregar conteúdo."""
-    return [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": _texto_questao(questao, prompt_texto)},
-            ],
-        }
-    ]
+    """Monta a mensagem de uma questão (+ prompt inline): as figuras recortadas
+    do PDF, na ordem, seguidas do texto — imagem antes do texto que se refere
+    a ela, como a Anthropic recomenda."""
+    conteudo = [_bloco_imagem(img) for img in questao.imagens.all()]
+    conteudo.append({"type": "text", "text": _texto_questao(questao, prompt_texto)})
+    return [{"role": "user", "content": conteudo}]
 
 
 def _params_mensagem(questao, prompt, cache_prompt=False):
