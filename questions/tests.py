@@ -3,6 +3,7 @@ from unittest import mock
 import fitz
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
@@ -14,7 +15,14 @@ from exams.models import Disciplina, Prova
 from prompts.models import Prompt
 
 from . import extraction
-from .models import ImportacaoPDF, LeituraTopico, Questao, RespostaRevisao, Topico
+from .models import (
+    ImagemQuestao,
+    ImportacaoPDF,
+    LeituraTopico,
+    Questao,
+    RespostaRevisao,
+    Topico,
+)
 from .tasks import processar_importacao
 
 User = get_user_model()
@@ -832,11 +840,11 @@ class ProcessarImportacaoTests(TestCase):
         self.prova = Prova.objects.create(user=self.u, nome="Concurso")
         self.disc = Disciplina.objects.create(prova=self.prova, nome="Direito")
 
-    def _importacao(self, texto=PDF_TEXTO):
+    def _importacao(self, texto=PDF_TEXTO, pdf=None):
         return ImportacaoPDF.objects.create(
             disciplina=self.disc,
             arquivo=SimpleUploadedFile(
-                "prova.pdf", _pdf_bytes(texto), content_type="application/pdf"
+                "prova.pdf", pdf or _pdf_bytes(texto), content_type="application/pdf"
             ),
         )
 
@@ -897,3 +905,35 @@ class ProcessarImportacaoTests(TestCase):
         self.assertEqual(imp.status, ImportacaoPDF.Status.ERRO)
         self.assertEqual(imp.etapa, "Erro")
         self.assertIn("pdf corrompido", imp.erro)
+
+
+class ImagemQuestaoTests(TestCase):
+    def setUp(self):
+        u = User.objects.create_user("ana", password=SENHA_TESTE)
+        disc = Disciplina.objects.create(prova=Prova.objects.create(user=u, nome="P"), nome="D")
+        self.questao = Questao.objects.create(disciplina=disc, numero=1, enunciado_md="Veja")
+
+    def _imagem(self, ordem=0):
+        return ImagemQuestao.objects.create(
+            questao=self.questao,
+            ordem=ordem,
+            imagem=ContentFile(_png(10, 10, (0, 0, 0)), name="figura.png"),
+        )
+
+    def test_nome_do_arquivo_nao_e_previsivel(self):
+        # /media/ é servido direto pelo nginx, sem login: o nome do arquivo
+        # é a única coisa entre a figura e quem não é dono da questão.
+        a, b = self._imagem(), self._imagem(1)
+        self.assertRegex(a.imagem.name, r"^questoes/\d{4}/\d{2}/[0-9a-f]{32}\.png$")
+        self.assertNotEqual(a.imagem.name, b.imagem.name)
+
+    def test_excluir_a_questao_apaga_o_arquivo(self):
+        img = self._imagem()
+        storage, nome = img.imagem.storage, img.imagem.name
+        self.assertTrue(storage.exists(nome))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.questao.delete()
+
+        self.assertFalse(ImagemQuestao.objects.exists())
+        self.assertFalse(storage.exists(nome))
