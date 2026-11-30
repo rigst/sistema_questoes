@@ -4,8 +4,9 @@ Extração híbrida de questões a partir de um PDF de concurso.
 Pipeline:
 1. Texto + posições com pdfplumber; render de páginas com PyMuPDF (fitz).
 2. Segmentação por regras (marcador de questão + detecção de gabarito).
-3. Cálculo de confiança; refino opcional via IA quando a confiança é baixa.
-4. Recorte das imagens/figuras e associação à questão correspondente.
+3. Recorte das imagens/figuras e associação à questão correspondente
+   (descartando o fundo da página e o timbre repetido).
+4. Cálculo de confiança; refino opcional via IA quando a confiança é baixa.
 
 Formatos de marcador suportados:
 - "Questão 12 ..."  (palavra Questão/Questao + número) — usado por cursos/FGV.
@@ -486,6 +487,11 @@ def extrair(pdf_bytes, usar_ia=True, profile=None, progresso=None):
     gabarito_map = _detectar_gabarito(texto_paginas)
     questoes = _segmentar(linhas_por_pagina, gabarito_map, ruido)
 
+    # Recorte das figuras sobre as questões por regra, que têm página e
+    # posição; o refino por IA herda as imagens pelo número da questão.
+    _reportar(68, "Recortando as figuras…")
+    _recortar_imagens(pdf_bytes, questoes)
+
     confianca_media = sum(q.confianca for q in questoes) / len(questoes) if questoes else 0.0
 
     # Fase 3: refino opcional via IA (70% → 90%).
@@ -500,8 +506,6 @@ def extrair(pdf_bytes, usar_ia=True, profile=None, progresso=None):
             )
             usou_ia = True
 
-    # Recorte de imagens desativado: em PDFs de questões os "recortes" eram a
-    # página inteira/marca-d'água, inflando o custo de IA sem agregar conteúdo.
     _reportar(100, "Finalizando…")
 
     return ResultadoExtracao(

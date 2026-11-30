@@ -177,6 +177,28 @@ class RecorteImagensTests(TestCase):
 
         self.assertTrue(all(q.imagens == [] for q in questoes))
 
+    def test_extrair_recorta_a_figura_da_questao(self):
+        res = extraction.extrair(_pdf_com_imagens(), usar_ia=False)
+
+        imagens = {q.numero: len(q.imagens) for q in res.questoes}
+        self.assertEqual(imagens, {1: 1, 2: 0})
+        self.assertTrue(res.questoes[0].imagens[0].startswith(b"\x89PNG"))
+
+    def test_refino_por_ia_herda_a_figura_pelo_numero(self):
+        refinadas = [
+            extraction.QuestaoExtraida(numero=n, enunciado=f"Questão {n} refinada", confianca=0.9)
+            for n in (1, 2, 3)  # a 3 só a IA viu: sem página, não pega figura alheia
+        ]
+        with (
+            mock.patch.object(extraction, "CONFIANCA_MINIMA_IA", 1.0),
+            mock.patch.object(extraction, "_refinar_com_ia", return_value=refinadas),
+        ):
+            res = extraction.extrair(_pdf_com_imagens(), usar_ia=True)
+
+        self.assertTrue(res.usou_ia)
+        imagens = {q.numero: len(q.imagens) for q in res.questoes}
+        self.assertEqual(imagens, {1: 1, 2: 0, 3: 0})
+
     def test_pdf_sem_imagem_extrai_igual(self):
         res = extraction.extrair(_pdf_bytes(PDF_TEXTO), usar_ia=False)
 
