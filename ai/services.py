@@ -12,16 +12,20 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 from decimal import Decimal
 from typing import Any
 
 from django.conf import settings
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
 # Estimativa de tokens (espelha o preview de custo do frontend em disciplina.html).
 CHARS_PER_TOKEN = 3.8
 SYSTEM_OVERHEAD_TOKENS = 55
+# Aproximação oficial da Anthropic para imagens: tokens ≈ largura × altura / 750.
+PIXELS_POR_TOKEN_IMAGEM = 750
 OUTPUT_TOKENS_POR_TIPO = {"sucinto": 350, "completo": 900}
 
 SYSTEM_PROMPT = (
@@ -189,13 +193,28 @@ def _criar_mensagem(client, params):
         return stream.get_final_message()
 
 
+def tokens_imagem(imagem_questao):
+    """Tokens de entrada de uma figura, pela aproximação da Anthropic
+    (largura × altura / PIXELS_POR_TOKEN_IMAGEM). Só lê o cabeçalho do PNG
+    para obter as dimensões — a imagem não é decodificada."""
+    with imagem_questao.imagem.open("rb") as fh, Image.open(fh) as im:
+        largura, altura = im.size
+    return math.ceil(largura * altura / PIXELS_POR_TOKEN_IMAGEM)
+
+
+def tokens_imagens(questao):
+    """Soma dos tokens de todas as figuras de uma questão."""
+    return sum(tokens_imagem(img) for img in questao.imagens.all())
+
+
 def estimar_tokens(questoes, prompt):
-    """Estimativa (entrada + saída) do custo em tokens de aplicar `prompt` às questões."""
+    """Estimativa (entrada + saída) do custo em tokens de aplicar `prompt` às
+    questões, incluindo as figuras que vão junto (ver montar_mensagens)."""
     out_tokens = OUTPUT_TOKENS_POR_TIPO.get(prompt.tipo, 900)
     prompt_tokens = len(prompt.texto or "") / CHARS_PER_TOKEN
     total = 0.0
     for q in questoes:
-        q_tokens = len(q.enunciado_md or "") / CHARS_PER_TOKEN
+        q_tokens = len(q.enunciado_md or "") / CHARS_PER_TOKEN + tokens_imagens(q)
         total += SYSTEM_OVERHEAD_TOKENS + prompt_tokens + q_tokens + out_tokens
     return int(total)
 
