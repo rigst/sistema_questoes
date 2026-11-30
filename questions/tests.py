@@ -851,6 +851,37 @@ class ProcessarImportacaoTests(TestCase):
     def test_importacao_inexistente_nao_estoura(self):
         self.assertEqual(processar_importacao(999999), "importação inexistente")
 
+    def test_grava_a_figura_recortada_na_questao(self):
+        imp = self._importacao(pdf=_pdf_com_imagens())
+
+        processar_importacao(imp.pk)
+
+        q1, q2 = Questao.objects.filter(importacao=imp).order_by("numero")
+        self.assertEqual(q2.imagens.count(), 0)
+        (img,) = q1.imagens.all()
+        self.assertEqual(img.ordem, 0)
+        self.assertTrue(img.imagem.name.endswith(".png"))
+        with img.imagem.open("rb") as fh:
+            self.assertTrue(fh.read().startswith(b"\x89PNG"))
+
+    def test_grava_as_figuras_na_ordem_do_recorte(self):
+        pngs = [_png(10, 10, (255, 0, 0)), _png(20, 10, (0, 0, 255))]
+        resultado = extraction.ResultadoExtracao(
+            questoes=[extraction.QuestaoExtraida(numero=1, enunciado="Veja", imagens=pngs)]
+        )
+        with mock.patch.object(extraction, "extrair", return_value=resultado):
+            processar_importacao(self._importacao().pk)
+
+        imagens = Questao.objects.get(disciplina=self.disc).imagens.all()
+        self.assertEqual([i.ordem for i in imagens], [0, 1])
+        larguras = [fitz.Pixmap(i.imagem.read()).width for i in imagens]
+        self.assertEqual(larguras, [10, 20])
+
+    def test_pdf_sem_imagem_nao_cria_imagem(self):
+        processar_importacao(self._importacao().pk)
+
+        self.assertFalse(ImagemQuestao.objects.exists())
+
     def test_extrai_as_questoes_e_conclui(self):
         imp = self._importacao()
 
