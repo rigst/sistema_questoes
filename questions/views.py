@@ -19,6 +19,7 @@ from prompts.models import Prompt
 from .forms import ImportacaoForm, QuestaoForm
 from .models import (
     NOME_TOPICO_SOBRAS,
+    ImagemQuestao,
     ImportacaoPDF,
     LeituraTopico,
     Questao,
@@ -42,7 +43,7 @@ def disciplina(request, pk):
     from django.core.cache import cache
 
     from ai.models import ResultadoPrompt, TextoTopico
-    from ai.services import estimar_custo_topicos, formatar_custo_usd
+    from ai.services import estimar_custo_topicos, formatar_custo_usd, tokens_imagem, tokens_imagens
     from ai.tasks import chave_topicos_classificando, chave_topicos_erro
 
     disc = _disciplina_do_user(request, pk)
@@ -57,8 +58,12 @@ def disciplina(request, pk):
             )
         ),
     )
-    paginator = Paginator(base, 50)
+    paginator = Paginator(base.prefetch_related("imagens"), 50)
     questoes = paginator.get_page(request.GET.get("page"))
+    # As figuras vão para a IA junto com o enunciado: a prévia de custo (JS)
+    # precisa dos tokens delas, por questão e no total das pendentes.
+    for q in questoes:
+        q.tokens_imagens = tokens_imagens(q)
     importacoes = disc.importacoes.all()[:10]
     pendentes = base.filter(tem_analise=False)
     contexto = {
@@ -69,6 +74,9 @@ def disciplina(request, pk):
         "total_com_analise": base.filter(tem_analise=True).count(),
         "total_pendentes": pendentes.count(),
         "total_chars_pendentes": pendentes.aggregate(s=Sum(Length("enunciado_md")))["s"] or 0,
+        "total_tokens_imagens_pendentes": sum(
+            tokens_imagem(img) for img in ImagemQuestao.objects.filter(questao__in=pendentes)
+        ),
         "importacoes": importacoes,
         "importacao_form": ImportacaoForm(),
         "prompts": Prompt.visiveis_para(request.user),

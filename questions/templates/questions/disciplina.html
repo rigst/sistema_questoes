@@ -288,7 +288,7 @@
                     <tbody>
                         {% for q in questoes %}
                         <tr>
-                            <td class="col-check"><input type="checkbox" name="questao_ids" value="{{ q.pk }}" class="sel-questao" data-chars="{{ q.enunciado_md|length }}" aria-label="Selecionar questão {{ q.numero }}"></td>
+                            <td class="col-check"><input type="checkbox" name="questao_ids" value="{{ q.pk }}" class="sel-questao" data-chars="{{ q.enunciado_md|length }}" data-img-tokens="{{ q.tokens_imagens }}" aria-label="Selecionar questão {{ q.numero }}"></td>
                             <td class="col-num">{{ q.numero }}</td>
                             <td class="questao-enunciado"><a href="{% url 'questions:questao_detalhe' q.pk %}" class="questao-abrir">{{ q.enunciado_md|truncatechars:150 }}</a></td>
                             <td class="col-chips">
@@ -365,6 +365,8 @@ function formatarTempos(decorrido, eta) {
   var promptChars = loteForm ? parseInt(loteForm.dataset.promptChars || '0', 10) : 0;
   var TOTAL_PENDENTES = {{ total_pendentes|default:0 }};
   var TOTAL_CHARS_PENDENTES = {{ total_chars_pendentes|default:0 }};
+  // Figuras vão para a IA junto com o enunciado (~largura × altura / 750 tokens cada).
+  var TOTAL_TOKENS_IMAGENS_PENDENTES = {{ total_tokens_imagens_pendentes|default:0 }};
 
   function custoFormatado(totalInputTokens, totalOutputTokens) {
     var custo = (totalInputTokens / 1e6 * PRICE_IN + totalOutputTokens / 1e6 * PRICE_OUT) * BATCH_DISCOUNT;
@@ -377,7 +379,7 @@ function formatarTempos(decorrido, eta) {
     if (flagInput && flagInput.value === '1') {
       if (TOTAL_PENDENTES === 0) { costPreview.hidden = true; return; }
       var totalInputTokensP = TOTAL_PENDENTES * (SYSTEM_OVERHEAD + Math.ceil(promptChars / CHARS_PER_TOKEN) + 10)
-        + Math.ceil(TOTAL_CHARS_PENDENTES / CHARS_PER_TOKEN);
+        + Math.ceil(TOTAL_CHARS_PENDENTES / CHARS_PER_TOKEN) + TOTAL_TOKENS_IMAGENS_PENDENTES;
       var totalOutputTokensP = TOTAL_PENDENTES * OUTPUT_ANALISE;
       costSummary.textContent = TOTAL_PENDENTES + ' questões (todas as páginas) · ~' + custoFormatado(totalInputTokensP, totalOutputTokensP);
       costPreview.hidden = false;
@@ -389,7 +391,8 @@ function formatarTempos(decorrido, eta) {
     var totalInputTokens = 0;
     selecionadas.forEach(function (cb) {
       var qChars = parseInt(cb.dataset.chars || '0', 10);
-      totalInputTokens += SYSTEM_OVERHEAD + Math.ceil(promptChars / CHARS_PER_TOKEN) + 10 + Math.ceil(qChars / CHARS_PER_TOKEN);
+      var qImgTokens = parseInt(cb.dataset.imgTokens || '0', 10);
+      totalInputTokens += SYSTEM_OVERHEAD + Math.ceil(promptChars / CHARS_PER_TOKEN) + 10 + Math.ceil(qChars / CHARS_PER_TOKEN) + qImgTokens;
     });
     var totalOutputTokens = n * OUTPUT_ANALISE;
     costSummary.textContent = (n > 1 ? n + ' questões' : '1 questão') + ' · ~' + custoFormatado(totalInputTokens, totalOutputTokens);
