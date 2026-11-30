@@ -1314,8 +1314,22 @@ body.modal-open { overflow: hidden; }
   font-size: 0.88rem;
 }
 
-/* grade de imagens (form de questão) */
-.cards-grid { display: flex; flex-wrap: wrap; gap: 0.7rem; margin: 0.5rem 0 0.8rem; }
+/* figuras da questão (gráfico, mapa, diagrama recortado do PDF): coladas na
+   folha como recorte, entre o enunciado e as alternativas */
+.questao-figuras { display: flex; flex-direction: column; align-items: flex-start; gap: 0.7rem; margin: 0.4rem 0 1rem; }
+.questao-figura { margin: 0; max-width: 100%; }
+.questao-figura a { display: block; border-radius: var(--radius-sm); }
+.questao-figura img {
+  display: block;
+  max-width: 100%;
+  max-height: 28rem;
+  height: auto;
+  background: #FFFFFF;  /* recorte de papel branco, inclusive nos temas escuros */
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem;
+}
+.questao-figura a:hover img { border-color: var(--border-strong); }
 
 /* ---- movimento reduzido -------------------------------------------------------------- */
 
@@ -2112,6 +2126,7 @@ body.modal-open { overflow: hidden; }
 /* Entrada da nova questão: enunciado e alternativas entram com um leve fade. */
 @keyframes rev-entra { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .revisao-card.rev-entra #revisao-enunciado,
+.revisao-card.rev-entra #revisao-figuras,
 .revisao-card.rev-entra .revisao-alternativas { animation: rev-entra 0.32s ease both; }
 
 .revisao-fim { text-align: center; }
@@ -2126,6 +2141,7 @@ body.modal-open { overflow: hidden; }
   .revisao-feedback:not([hidden]),
   .revisao-acoes .btn.rev-troca,
   .revisao-card.rev-entra #revisao-enunciado,
+  .revisao-card.rev-entra #revisao-figuras,
   .revisao-card.rev-entra .revisao-alternativas { animation: none; }
   .pe-revisar:hover { transform: none; }
 }

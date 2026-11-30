@@ -1,0 +1,12 @@
+{% with imagens=questao.imagens.all %}{% if imagens %}
+{% if rotulo %}<p class="form-note">{{ rotulo }}</p>{% endif %}
+<div class="questao-figuras">
+    {% for img in imagens %}
+    <figure class="questao-figura">
+        <a href="{{ img.imagem.url }}" target="_blank" rel="noopener" aria-label="Figura {{ forloop.counter }} da questão {{ questao.numero }} (abre em tamanho real)">
+            <img src="{{ img.imagem.url }}" alt="Figura {{ forloop.counter }} da questão {{ questao.numero }}" loading="lazy">
+        </a>
+    </figure>
+    {% endfor %}
+</div>
+{% endif %}{% endwith %}

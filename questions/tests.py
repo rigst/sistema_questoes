@@ -968,3 +968,65 @@ class ImagemQuestaoTests(TestCase):
 
         self.assertFalse(ImagemQuestao.objects.exists())
         self.assertFalse(storage.exists(nome))
+
+
+class ExibicaoImagensTests(TestCase):
+    """As figuras aparecem, em ordem, onde a questão é lida e revisada."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("rod", password=SENHA_TESTE)
+        disc = Disciplina.objects.create(
+            prova=Prova.objects.create(user=self.user, nome="Concurso"), nome="Direito"
+        )
+        topico = Topico.objects.create(disciplina=disc, nome="Lido")
+        LeituraTopico.objects.create(user=self.user, topico=topico)
+        self.questao = Questao.objects.create(
+            disciplina=disc,
+            topico=topico,
+            numero=7,
+            enunciado_md="Observe o mapa.\nA) a\nB) b",
+            gabarito="A",
+        )
+        # Criadas fora de ordem: a exibição segue `ordem`, não o id.
+        self.segunda = self._imagem(1)
+        self.primeira = self._imagem(0)
+        self.client.force_login(self.user)
+
+    def _imagem(self, ordem):
+        return ImagemQuestao.objects.create(
+            questao=self.questao,
+            ordem=ordem,
+            imagem=ContentFile(_png(10, 10, (0, 0, 0)), name="figura.png"),
+        )
+
+    def _posicoes(self, html, *imagens):
+        return [html.index(img.imagem.url) for img in imagens]
+
+    def test_detalhe_mostra_as_figuras_em_ordem(self):
+        r = self.client.get(reverse("questions:questao_detalhe", args=[self.questao.pk]))
+
+        html = r.content.decode()
+        self.assertContains(r, 'alt="Figura 1 da questão 7"')
+        self.assertContains(r, 'alt="Figura 2 da questão 7"')
+        a, b = self._posicoes(html, self.primeira, self.segunda)
+        self.assertLess(a, b)
+
+    def test_edicao_mostra_as_figuras(self):
+        r = self.client.get(reverse("questions:questao_editar", args=[self.questao.pk]))
+
+        self.assertContains(r, self.primeira.imagem.url)
+        self.assertContains(r, self.segunda.imagem.url)
+
+    def test_revisao_leva_as_figuras_em_ordem(self):
+        r = self.client.get(reverse("questions:revisao"))
+
+        (dado,) = r.context["dados"]
+        urls = [self.primeira.imagem.url, self.segunda.imagem.url]
+        self.assertEqual(dado["imagens"], urls)
+
+    def test_questao_sem_figura_nao_mostra_o_bloco(self):
+        ImagemQuestao.objects.all().delete()
+
+        r = self.client.get(reverse("questions:questao_detalhe", args=[self.questao.pk]))
+
+        self.assertNotContains(r, "questao-figuras")
