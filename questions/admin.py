@@ -1,7 +1,12 @@
 from django.contrib import admin
-from unfold.admin import ModelAdmin
+from unfold.admin import ModelAdmin, TabularInline
 
-from .models import ImportacaoPDF, Questao, RespostaRevisao
+from .models import ImagemQuestao, ImportacaoPDF, Questao, RespostaRevisao
+
+
+class ImagemQuestaoInline(TabularInline):
+    model = ImagemQuestao
+    extra = 0
 
 
 @admin.register(ImportacaoPDF)
@@ -23,6 +28,7 @@ class QuestaoAdmin(ModelAdmin):
     list_display = ("numero", "disciplina", "status", "gabarito", "confianca_extracao")
     list_filter = ("status", "disciplina")
     search_fields = ("enunciado_md",)
+    inlines = [ImagemQuestaoInline]
 
 
 @admin.register(RespostaRevisao)

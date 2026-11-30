@@ -23,6 +23,7 @@
                     {{ form.enunciado_md }}{{ form.enunciado_md.errors }}
                 </div>
             </div>
+            {% include "questions/_figuras.html" with rotulo="Figuras recortadas do PDF:" %}
             <div class="inline-actions inline-actions-end">
                 <a href="{% url 'questions:questao_detalhe' questao.pk %}" class="btn btn-secondary">Cancelar</a>
                 <button type="submit" class="btn btn-primary">Salvar</button>

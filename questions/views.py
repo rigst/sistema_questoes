@@ -456,7 +456,7 @@ def revisao(request):
                 disciplina__prova__user=request.user,
             )
             .select_related("topico", "disciplina")
-            .prefetch_related("resultados")
+            .prefetch_related("resultados", "imagens")
         )
         selecao = True
         discs = {q.disciplina.nome for q in qs}
@@ -472,7 +472,7 @@ def revisao(request):
                 topico__in=lidos,
             )
             .select_related("topico", "disciplina")
-            .prefetch_related("resultados")
+            .prefetch_related("resultados", "imagens")
         )
 
         topico_id = request.GET.get("topico")
@@ -512,6 +512,7 @@ def revisao(request):
             "topico": q.topico.nome if q.topico else "",
             "enunciado": q.enunciado_md,
             "analise": _analise(q),
+            "imagens": [img.imagem.url for img in q.imagens.all()],
         }
         for q in questoes
     ]

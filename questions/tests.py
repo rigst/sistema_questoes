@@ -3,6 +3,7 @@ from unittest import mock
 import fitz
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.urls import reverse
@@ -14,7 +15,14 @@ from exams.models import Disciplina, Prova
 from prompts.models import Prompt
 
 from . import extraction
-from .models import ImportacaoPDF, LeituraTopico, Questao, RespostaRevisao, Topico
+from .models import (
+    ImagemQuestao,
+    ImportacaoPDF,
+    LeituraTopico,
+    Questao,
+    RespostaRevisao,
+    Topico,
+)
 from .tasks import processar_importacao
 
 User = get_user_model()
@@ -90,6 +98,151 @@ class ExtracaoTests(TestCase):
         self.assertNotIn("024.308", q1.enunciado)
         self.assertNotIn("comentario do professor", q1.enunciado)
         self.assertIn("competencia", q1.enunciado)
+
+
+def _png(largura, altura, cor):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, largura, altura), False)
+    pix.set_rect(pix.irect, cor)
+    return pix.tobytes("png")
+
+
+# Figura da questão 1: 150x100pt, entre o enunciado e as alternativas.
+RECT_FIGURA = fitz.Rect(100, 110, 250, 210)
+
+
+def _pdf_com_imagens(fundo=True, figura=True, logo_repetido=False, paginas=1):
+    """PDF A4 com duas questões por página, uma figura pequena na primeira
+    e, opcionalmente, uma imagem de fundo da página inteira (marca-d'água,
+    textura de papel) e um logo repetido no mesmo lugar em toda página
+    (timbre institucional)."""
+    doc = fitz.open()
+    for p in range(paginas):
+        page = doc.new_page()
+        if fundo:
+            page.insert_image(page.rect, stream=_png(60, 85, (245, 240, 230)))
+        if logo_repetido:
+            page.insert_image(fitz.Rect(250, 350, 350, 450), stream=_png(40, 40, (30, 30, 120)))
+        n = 2 * p + 1
+        page.insert_text((50, 60), f"{n}) Observe a figura abaixo e responda.", fontsize=11)
+        if figura and p == 0:
+            page.insert_image(RECT_FIGURA, stream=_png(150, 100, (200, 30, 30)))
+        page.insert_text((50, 240), "A) a\nB) b\nC) c\nD) d\nE) e", fontsize=11)
+        page.insert_text(
+            (50, 500), f"{n + 1}) Segunda questao sem figura.\nA) a\nB) b\nC) c", fontsize=11
+        )
+    return doc.tobytes()
+
+
+class RecorteImagensTests(TestCase):
+    """O recorte de imagens ficou desativado porque, nos PDFs reais, os
+    "recortes" eram a página inteira: `page.images` do pdfplumber lista
+    também o fundo da página (marca-d'água, textura, timbre), e ele virava
+    figura da primeira questão da página."""
+
+    def _questoes(self, pdf):
+        # Só a segmentação, sem o recorte: isola o _recortar_imagens.
+        with mock.patch.object(extraction, "_recortar_imagens"):
+            return extraction.extrair(pdf, usar_ia=False).questoes
+
+    def test_fundo_da_pagina_inteira_nao_vira_figura(self):
+        pdf = _pdf_com_imagens(fundo=True, figura=True)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        q1, q2 = questoes
+        self.assertEqual(len(q1.imagens), 1)
+        self.assertEqual(q2.imagens, [])
+        # É a figura (150x100pt renderizada a 2x), e não a página.
+        pix = fitz.Pixmap(q1.imagens[0])
+        self.assertEqual((pix.width, pix.height), (300, 200))
+
+    def test_logo_repetido_em_toda_pagina_nao_vira_figura(self):
+        pdf = _pdf_com_imagens(fundo=False, figura=True, logo_repetido=True, paginas=4)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        com_imagem = {q.numero: len(q.imagens) for q in questoes if q.imagens}
+        self.assertEqual(com_imagem, {1: 1})
+
+    def test_limiar_de_area_separa_figura_grande_de_fundo(self):
+        page = mock.Mock(width=600, height=800)
+
+        def imagem(altura):
+            return {"x0": 0, "top": 0, "x1": 600, "bottom": altura}
+
+        # Meia página: um mapa ou gráfico grande ainda é figura.
+        self.assertTrue(extraction._eh_figura(imagem(400), page, set()))
+        # Acima de 60% da página: fundo.
+        self.assertFalse(extraction._eh_figura(imagem(500), page, set()))
+
+    def test_limiar_de_lado_separa_figura_de_fragmento(self):
+        page = mock.Mock(width=600, height=800)
+
+        def imagem(largura, altura):
+            return {"x0": 0, "top": 0, "x1": largura, "bottom": altura}
+
+        self.assertTrue(extraction._eh_figura(imagem(24, 24), page, set()))
+        # Letra rasterizada: estreita, mesmo que alta (ou o contrário).
+        self.assertFalse(extraction._eh_figura(imagem(16, 22), page, set()))
+        self.assertFalse(extraction._eh_figura(imagem(16, 200), page, set()))
+        self.assertFalse(extraction._eh_figura(imagem(200, 16), page, set()))
+
+    def test_fragmento_de_texto_rasterizado_nao_vira_figura(self):
+        # Título estilizado que o gerador do PDF rasterizou letra a letra,
+        # cada letra um XObject de imagem próprio sobre a figura.
+        doc = fitz.open(stream=_pdf_com_imagens(fundo=False, figura=True))
+        page = doc[0]
+        for i in range(6):
+            x = 110 + 14 * i
+            page.insert_image(fitz.Rect(x, 120, x + 10, 132), stream=_png(10, 12, (0, 0, 0)))
+        pdf = doc.tobytes()
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        q1, q2 = questoes
+        self.assertEqual(len(q1.imagens), 1)
+        self.assertEqual(q2.imagens, [])
+        pix = fitz.Pixmap(q1.imagens[0])
+        self.assertEqual((pix.width, pix.height), (300, 200))
+
+    def test_pagina_so_com_fundo_nao_gera_imagem(self):
+        pdf = _pdf_com_imagens(fundo=True, figura=False)
+        questoes = self._questoes(pdf)
+
+        extraction._recortar_imagens(pdf, questoes)
+
+        self.assertTrue(all(q.imagens == [] for q in questoes))
+
+    def test_extrair_recorta_a_figura_da_questao(self):
+        res = extraction.extrair(_pdf_com_imagens(), usar_ia=False)
+
+        imagens = {q.numero: len(q.imagens) for q in res.questoes}
+        self.assertEqual(imagens, {1: 1, 2: 0})
+        self.assertTrue(res.questoes[0].imagens[0].startswith(b"\x89PNG"))
+
+    def test_refino_por_ia_herda_a_figura_pelo_numero(self):
+        refinadas = [
+            extraction.QuestaoExtraida(numero=n, enunciado=f"Questão {n} refinada", confianca=0.9)
+            for n in (1, 2, 3)  # a 3 só a IA viu: sem página, não pega figura alheia
+        ]
+        with (
+            mock.patch.object(extraction, "CONFIANCA_MINIMA_IA", 1.0),
+            mock.patch.object(extraction, "_refinar_com_ia", return_value=refinadas),
+        ):
+            res = extraction.extrair(_pdf_com_imagens(), usar_ia=True)
+
+        self.assertTrue(res.usou_ia)
+        imagens = {q.numero: len(q.imagens) for q in res.questoes}
+        self.assertEqual(imagens, {1: 1, 2: 0, 3: 0})
+
+    def test_pdf_sem_imagem_extrai_igual(self):
+        res = extraction.extrair(_pdf_bytes(PDF_TEXTO), usar_ia=False)
+
+        self.assertEqual(len(res.questoes), 2)
+        self.assertTrue(all(q.imagens == [] for q in res.questoes))
 
 
 class LimpezaTextoTests(TestCase):
@@ -718,16 +871,47 @@ class ProcessarImportacaoTests(TestCase):
         self.prova = Prova.objects.create(user=self.u, nome="Concurso")
         self.disc = Disciplina.objects.create(prova=self.prova, nome="Direito")
 
-    def _importacao(self, texto=PDF_TEXTO):
+    def _importacao(self, texto=PDF_TEXTO, pdf=None):
         return ImportacaoPDF.objects.create(
             disciplina=self.disc,
             arquivo=SimpleUploadedFile(
-                "prova.pdf", _pdf_bytes(texto), content_type="application/pdf"
+                "prova.pdf", pdf or _pdf_bytes(texto), content_type="application/pdf"
             ),
         )
 
     def test_importacao_inexistente_nao_estoura(self):
         self.assertEqual(processar_importacao(999999), "importação inexistente")
+
+    def test_grava_a_figura_recortada_na_questao(self):
+        imp = self._importacao(pdf=_pdf_com_imagens())
+
+        processar_importacao(imp.pk)
+
+        q1, q2 = Questao.objects.filter(importacao=imp).order_by("numero")
+        self.assertEqual(q2.imagens.count(), 0)
+        (img,) = q1.imagens.all()
+        self.assertEqual(img.ordem, 0)
+        self.assertTrue(img.imagem.name.endswith(".png"))
+        with img.imagem.open("rb") as fh:
+            self.assertTrue(fh.read().startswith(b"\x89PNG"))
+
+    def test_grava_as_figuras_na_ordem_do_recorte(self):
+        pngs = [_png(10, 10, (255, 0, 0)), _png(20, 10, (0, 0, 255))]
+        resultado = extraction.ResultadoExtracao(
+            questoes=[extraction.QuestaoExtraida(numero=1, enunciado="Veja", imagens=pngs)]
+        )
+        with mock.patch.object(extraction, "extrair", return_value=resultado):
+            processar_importacao(self._importacao().pk)
+
+        imagens = Questao.objects.get(disciplina=self.disc).imagens.all()
+        self.assertEqual([i.ordem for i in imagens], [0, 1])
+        larguras = [fitz.Pixmap(i.imagem.read()).width for i in imagens]
+        self.assertEqual(larguras, [10, 20])
+
+    def test_pdf_sem_imagem_nao_cria_imagem(self):
+        processar_importacao(self._importacao().pk)
+
+        self.assertFalse(ImagemQuestao.objects.exists())
 
     def test_extrai_as_questoes_e_conclui(self):
         imp = self._importacao()
@@ -783,3 +967,97 @@ class ProcessarImportacaoTests(TestCase):
         self.assertEqual(imp.status, ImportacaoPDF.Status.ERRO)
         self.assertEqual(imp.etapa, "Erro")
         self.assertIn("pdf corrompido", imp.erro)
+
+
+class ImagemQuestaoTests(TestCase):
+    def setUp(self):
+        u = User.objects.create_user("ana", password=SENHA_TESTE)
+        disc = Disciplina.objects.create(prova=Prova.objects.create(user=u, nome="P"), nome="D")
+        self.questao = Questao.objects.create(disciplina=disc, numero=1, enunciado_md="Veja")
+
+    def _imagem(self, ordem=0):
+        return ImagemQuestao.objects.create(
+            questao=self.questao,
+            ordem=ordem,
+            imagem=ContentFile(_png(10, 10, (0, 0, 0)), name="figura.png"),
+        )
+
+    def test_nome_do_arquivo_nao_e_previsivel(self):
+        # /media/ é servido direto pelo nginx, sem login: o nome do arquivo
+        # é a única coisa entre a figura e quem não é dono da questão.
+        a, b = self._imagem(), self._imagem(1)
+        self.assertRegex(a.imagem.name, r"^questoes/\d{4}/\d{2}/[0-9a-f]{32}\.png$")
+        self.assertNotEqual(a.imagem.name, b.imagem.name)
+
+    def test_excluir_a_questao_apaga_o_arquivo(self):
+        img = self._imagem()
+        storage, nome = img.imagem.storage, img.imagem.name
+        self.assertTrue(storage.exists(nome))
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.questao.delete()
+
+        self.assertFalse(ImagemQuestao.objects.exists())
+        self.assertFalse(storage.exists(nome))
+
+
+class ExibicaoImagensTests(TestCase):
+    """As figuras aparecem, em ordem, onde a questão é lida e revisada."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("rod", password=SENHA_TESTE)
+        disc = Disciplina.objects.create(
+            prova=Prova.objects.create(user=self.user, nome="Concurso"), nome="Direito"
+        )
+        topico = Topico.objects.create(disciplina=disc, nome="Lido")
+        LeituraTopico.objects.create(user=self.user, topico=topico)
+        self.questao = Questao.objects.create(
+            disciplina=disc,
+            topico=topico,
+            numero=7,
+            enunciado_md="Observe o mapa.\nA) a\nB) b",
+            gabarito="A",
+        )
+        # Criadas fora de ordem: a exibição segue `ordem`, não o id.
+        self.segunda = self._imagem(1)
+        self.primeira = self._imagem(0)
+        self.client.force_login(self.user)
+
+    def _imagem(self, ordem):
+        return ImagemQuestao.objects.create(
+            questao=self.questao,
+            ordem=ordem,
+            imagem=ContentFile(_png(10, 10, (0, 0, 0)), name="figura.png"),
+        )
+
+    def _posicoes(self, html, *imagens):
+        return [html.index(img.imagem.url) for img in imagens]
+
+    def test_detalhe_mostra_as_figuras_em_ordem(self):
+        r = self.client.get(reverse("questions:questao_detalhe", args=[self.questao.pk]))
+
+        html = r.content.decode()
+        self.assertContains(r, 'alt="Figura 1 da questão 7"')
+        self.assertContains(r, 'alt="Figura 2 da questão 7"')
+        a, b = self._posicoes(html, self.primeira, self.segunda)
+        self.assertLess(a, b)
+
+    def test_edicao_mostra_as_figuras(self):
+        r = self.client.get(reverse("questions:questao_editar", args=[self.questao.pk]))
+
+        self.assertContains(r, self.primeira.imagem.url)
+        self.assertContains(r, self.segunda.imagem.url)
+
+    def test_revisao_leva_as_figuras_em_ordem(self):
+        r = self.client.get(reverse("questions:revisao"))
+
+        (dado,) = r.context["dados"]
+        urls = [self.primeira.imagem.url, self.segunda.imagem.url]
+        self.assertEqual(dado["imagens"], urls)
+
+    def test_questao_sem_figura_nao_mostra_o_bloco(self):
+        ImagemQuestao.objects.all().delete()
+
+        r = self.client.get(reverse("questions:questao_detalhe", args=[self.questao.pk]))
+
+        self.assertNotContains(r, "questao-figuras")

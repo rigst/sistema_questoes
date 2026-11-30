@@ -4,8 +4,9 @@ Extração híbrida de questões a partir de um PDF de concurso.
 Pipeline:
 1. Texto + posições com pdfplumber; render de páginas com PyMuPDF (fitz).
 2. Segmentação por regras (marcador de questão + detecção de gabarito).
-3. Cálculo de confiança; refino opcional via IA quando a confiança é baixa.
-4. Recorte das imagens/figuras e associação à questão correspondente.
+3. Recorte das imagens/figuras e associação à questão correspondente
+   (descartando o fundo da página e o timbre repetido).
+4. Cálculo de confiança; refino opcional via IA quando a confiança é baixa.
 
 Formatos de marcador suportados:
 - "Questão 12 ..."  (palavra Questão/Questao + número) — usado por cursos/FGV.
@@ -55,6 +56,14 @@ RE_CPF = re.compile(r"\d{3}\.\d{3}\.\d{3}-\d{2}")
 RE_CID = re.compile(r"\(cid:\d+\)")
 
 CONFIANCA_MINIMA_IA = 0.55
+# Imagem que cobre mais que isso da página é fundo, não figura de questão.
+# Gráfico ou mapa de prova raramente passa de 40% da página; fundo e página
+# escaneada ficam perto de 100%.
+FRACAO_MAX_AREA_FIGURA = 0.6
+# Lado mínimo (pt) de uma figura. Abaixo disso é fragmento de texto que o
+# gerador do PDF rasterizou letra a letra (ENEM 2023: letras de até ~16x22pt);
+# a menor figura real da mesma prova tem ~230x145pt.
+LADO_MIN_FIGURA = 24
 
 
 @dataclass
@@ -365,6 +374,38 @@ def _confianca_questao(texto, gabarito, forte):
 # ---------------------------------------------------------------------------
 
 
+def _posicao(im):
+    return (round(im["x0"]), round(im["top"]), round(im["x1"]), round(im["bottom"]))
+
+
+def _posicoes_repetidas(imagens_por_pagina):
+    """Posições ocupadas por imagem em pelo menos metade das páginas (e em
+    duas ou mais): timbre, logo ou marca-d'água do layout, não figura."""
+    n = len(imagens_por_pagina)
+    contagem: Counter[tuple] = Counter()
+    for imagens in imagens_por_pagina:
+        contagem.update({_posicao(im) for im in imagens})
+    limite = max(2, -(-n // 2))
+    return {pos for pos, freq in contagem.items() if freq >= limite}
+
+
+def _eh_figura(im, page, repetidas):
+    """Separa a figura da questão do fundo da página.
+
+    `page.images` lista toda imagem desenhada, inclusive a de fundo (textura,
+    marca-d'água, página escaneada) — que cobre a página quase inteira e era
+    recortada como "figura" da primeira questão de cada página. Também
+    lista cada letra de texto rasterizado como imagem à parte.
+    """
+    largura = float(im["x1"]) - float(im["x0"])
+    altura = float(im["bottom"]) - float(im["top"])
+    if largura < LADO_MIN_FIGURA or altura < LADO_MIN_FIGURA:
+        return False
+    if largura * altura > FRACAO_MAX_AREA_FIGURA * float(page.width) * float(page.height):
+        return False
+    return _posicao(im) not in repetidas
+
+
 def _recortar_imagens(pdf_bytes, questoes):
     if fitz is None:
         return
@@ -380,8 +421,10 @@ def _recortar_imagens(pdf_bytes, questoes):
         lista.sort(key=lambda q: q.top)
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        imagens_por_pagina = [page.images or [] for page in pdf.pages]
+        repetidas = _posicoes_repetidas(imagens_por_pagina)
         for pag_idx, page in enumerate(pdf.pages):
-            imagens = page.images or []
+            imagens = [im for im in imagens_por_pagina[pag_idx] if _eh_figura(im, page, repetidas)]
             if not imagens or pag_idx not in por_pagina:
                 continue
             try:
@@ -404,8 +447,6 @@ def _recortar_imagens(pdf_bytes, questoes):
                     float(im["x1"]),
                     float(im["bottom"]),
                 )
-                if rect.is_empty or rect.width < 8 or rect.height < 8:
-                    continue
                 try:
                     pix = fitz_page.get_pixmap(matrix=fitz.Matrix(2, 2), clip=rect)
                     dona.imagens.append(pix.tobytes("png"))
@@ -452,6 +493,11 @@ def extrair(pdf_bytes, usar_ia=True, profile=None, progresso=None):
     gabarito_map = _detectar_gabarito(texto_paginas)
     questoes = _segmentar(linhas_por_pagina, gabarito_map, ruido)
 
+    # Recorte das figuras sobre as questões por regra, que têm página e
+    # posição; o refino por IA herda as imagens pelo número da questão.
+    _reportar(68, "Recortando as figuras…")
+    _recortar_imagens(pdf_bytes, questoes)
+
     confianca_media = sum(q.confianca for q in questoes) / len(questoes) if questoes else 0.0
 
     # Fase 3: refino opcional via IA (70% → 90%).
@@ -466,8 +512,6 @@ def extrair(pdf_bytes, usar_ia=True, profile=None, progresso=None):
             )
             usou_ia = True
 
-    # Recorte de imagens desativado: em PDFs de questões os "recortes" eram a
-    # página inteira/marca-d'água, inflando o custo de IA sem agregar conteúdo.
     _reportar(100, "Finalizando…")
 
     return ResultadoExtracao(

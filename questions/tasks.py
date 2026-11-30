@@ -1,8 +1,9 @@
 from celery import shared_task
+from django.core.files.base import ContentFile
 
 from . import extraction
 from .forms import _normalizar_enunciado
-from .models import ImportacaoPDF, Questao
+from .models import ImagemQuestao, ImportacaoPDF, Questao
 
 
 @shared_task
@@ -50,7 +51,7 @@ def processar_importacao(importacao_id):
         ordem = imp.disciplina.questoes.count()
         for qx in resultado.questoes:
             ordem += 1
-            Questao.objects.create(
+            questao = Questao.objects.create(
                 disciplina=imp.disciplina,
                 importacao=imp,
                 numero=qx.numero or ordem,
@@ -60,6 +61,12 @@ def processar_importacao(importacao_id):
                 ordem=ordem,
                 status=Questao.Status.DISPONIVEL,
             )
+            for i, png in enumerate(qx.imagens):
+                ImagemQuestao.objects.create(
+                    questao=questao,
+                    ordem=i,
+                    imagem=ContentFile(png, name="figura.png"),
+                )
 
         imp.num_questoes = len(resultado.questoes)
         imp.confianca_media = resultado.confianca_media

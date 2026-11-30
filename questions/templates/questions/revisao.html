@@ -26,6 +26,7 @@
     <article class="form-panel revisao-card" id="revisao-card" aria-live="polite">
         <span class="revisao-topico" id="revisao-topico"></span>
         <div class="md-content questao-content" id="revisao-enunciado"></div>
+        <div class="questao-figuras" id="revisao-figuras" hidden></div>
         <div class="revisao-alternativas" id="revisao-alternativas" role="group" aria-label="Alternativas"></div>
         <p class="revisao-feedback" id="revisao-feedback" hidden></p>
         <div class="revisao-analise" id="revisao-analise">
@@ -68,6 +69,7 @@
       var elFill = document.getElementById('revisao-progresso-fill');
       var elTopico = document.getElementById('revisao-topico');
       var elEnunciado = document.getElementById('revisao-enunciado');
+      var elFiguras = document.getElementById('revisao-figuras');
       var elAlts = document.getElementById('revisao-alternativas');
       var elFeedback = document.getElementById('revisao-feedback');
       var elAcao = document.getElementById('revisao-acao');
@@ -89,6 +91,23 @@
         var parsed = parseAlternativas(q.enunciado);
         elEnunciado.innerHTML = typeof marked !== 'undefined'
           ? marked.parse(parsed.enunciado) : parsed.enunciado;
+        elFiguras.innerHTML = '';
+        (q.imagens || []).forEach(function (url, n) {
+          var fig = document.createElement('figure');
+          fig.className = 'questao-figura';
+          var a = document.createElement('a');
+          a.href = url;
+          a.target = '_blank';
+          a.rel = 'noopener';
+          a.setAttribute('aria-label', 'Figura ' + (n + 1) + ' da questão (abre em tamanho real)');
+          var img = document.createElement('img');
+          img.src = url;
+          img.alt = 'Figura ' + (n + 1) + ' da questão';
+          a.appendChild(img);
+          fig.appendChild(a);
+          elFiguras.appendChild(fig);
+        });
+        elFiguras.hidden = !(q.imagens || []).length;
         elAlts.innerHTML = '';
         parsed.alternativas.forEach(function (alt) {
           var b = document.createElement('button');

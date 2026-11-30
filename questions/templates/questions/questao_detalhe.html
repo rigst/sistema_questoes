@@ -54,6 +54,7 @@
     <div class="form-panel questao-content" style="margin-bottom:1rem;">
         <div id="enunciado-raw" hidden>{{ questao.enunciado_md }}</div>
         <div id="questao-enunciado"></div>
+        {% include "questions/_figuras.html" %}
         <div id="questao-alternativas"></div>
         {% if questao.gabarito %}
         <div class="questao-gabarito"><strong>Gabarito:</strong> <span class="gab-letter">{{ questao.gabarito }}</span></div>

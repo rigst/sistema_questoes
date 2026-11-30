@@ -1,5 +1,10 @@
+import uuid
+
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
+from django.utils import timezone
 
 from exams.models import Disciplina
 
@@ -107,6 +112,41 @@ class Questao(models.Model):
     def prompts_aplicados(self):
         """IDs de prompts que já possuem resultado salvo nesta questão."""
         return set(self.resultados.values_list("prompt_id", flat=True))
+
+
+def _caminho_imagem(instance, filename):
+    # /media/ é servido pelo nginx sem checar login: o nome aleatório é o que
+    # impede chegar à figura de outro usuário trocando um número na URL.
+    return f"questoes/{timezone.now():%Y/%m}/{uuid.uuid4().hex}.png"
+
+
+class ImagemQuestao(models.Model):
+    """Figura (gráfico, mapa, diagrama) recortada do PDF de uma questão.
+
+    O arquivo some junto com o registro, inclusive quando a questão é
+    apagada (ver `_apagar_arquivo_da_imagem`).
+    """
+
+    questao = models.ForeignKey(Questao, on_delete=models.CASCADE, related_name="imagens")
+    imagem = models.ImageField("imagem", upload_to=_caminho_imagem)
+    ordem = models.PositiveIntegerField("ordem", default=0)
+
+    class Meta:
+        verbose_name = "imagem da questão"
+        verbose_name_plural = "imagens das questões"
+        ordering = ["ordem", "id"]
+
+    def __str__(self):
+        return f"Imagem {self.ordem} da questão {self.questao_id}"
+
+
+@receiver(post_delete, sender=ImagemQuestao)
+def _apagar_arquivo_da_imagem(sender, instance, **kwargs):
+    # Só depois do commit: se a transação desfizer a exclusão, o registro
+    # volta e o arquivo precisa continuar lá.
+    arquivo = instance.imagem
+    if arquivo:
+        transaction.on_commit(lambda: arquivo.storage.delete(arquivo.name))
 
 
 class LeituraTopico(models.Model):
