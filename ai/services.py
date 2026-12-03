@@ -9,18 +9,23 @@ Integração com a API da Anthropic (Claude).
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import math
 from decimal import Decimal
 from typing import Any
 
 from django.conf import settings
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
 # Estimativa de tokens (espelha o preview de custo do frontend em disciplina.html).
 CHARS_PER_TOKEN = 3.8
 SYSTEM_OVERHEAD_TOKENS = 55
+# Aproximação oficial da Anthropic para imagens: tokens ≈ largura × altura / 750.
+PIXELS_POR_TOKEN_IMAGEM = 750
 OUTPUT_TOKENS_POR_TIPO = {"sucinto": 350, "completo": 900}
 
 SYSTEM_PROMPT = (
@@ -188,13 +193,28 @@ def _criar_mensagem(client, params):
         return stream.get_final_message()
 
 
+def tokens_imagem(imagem_questao):
+    """Tokens de entrada de uma figura, pela aproximação da Anthropic
+    (largura × altura / PIXELS_POR_TOKEN_IMAGEM). Só lê o cabeçalho do PNG
+    para obter as dimensões — a imagem não é decodificada."""
+    with imagem_questao.imagem.open("rb") as fh, Image.open(fh) as im:
+        largura, altura = im.size
+    return math.ceil(largura * altura / PIXELS_POR_TOKEN_IMAGEM)
+
+
+def tokens_imagens(questao):
+    """Soma dos tokens de todas as figuras de uma questão."""
+    return sum(tokens_imagem(img) for img in questao.imagens.all())
+
+
 def estimar_tokens(questoes, prompt):
-    """Estimativa (entrada + saída) do custo em tokens de aplicar `prompt` às questões."""
+    """Estimativa (entrada + saída) do custo em tokens de aplicar `prompt` às
+    questões, incluindo as figuras que vão junto (ver montar_mensagens)."""
     out_tokens = OUTPUT_TOKENS_POR_TIPO.get(prompt.tipo, 900)
     prompt_tokens = len(prompt.texto or "") / CHARS_PER_TOKEN
     total = 0.0
     for q in questoes:
-        q_tokens = len(q.enunciado_md or "") / CHARS_PER_TOKEN
+        q_tokens = len(q.enunciado_md or "") / CHARS_PER_TOKEN + tokens_imagens(q)
         total += SYSTEM_OVERHEAD_TOKENS + prompt_tokens + q_tokens + out_tokens
     return int(total)
 
@@ -236,18 +256,28 @@ def _texto_questao(questao, prompt_texto=None):
     return "\n".join(partes)
 
 
+def _bloco_imagem(imagem_questao):
+    """Bloco `image` (base64) com o PNG de uma ImagemQuestao. Lê pelo storage,
+    não por caminho em disco, para funcionar também com storage remoto."""
+    with imagem_questao.imagem.open("rb") as fh:
+        dados = fh.read()
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": base64.b64encode(dados).decode("ascii"),
+        },
+    }
+
+
 def montar_mensagens(questao, prompt_texto=None):
-    """Monta a mensagem de uma questão (+ prompt inline). Só texto: os recortes
-    de imagem da extração eram a página inteira/marca-d'água e inflavam a
-    entrada sem agregar conteúdo."""
-    return [
-        {
-            "role": "user",
-            "content": [
-                {"type": "text", "text": _texto_questao(questao, prompt_texto)},
-            ],
-        }
-    ]
+    """Monta a mensagem de uma questão (+ prompt inline): as figuras recortadas
+    do PDF, na ordem, seguidas do texto — imagem antes do texto que se refere
+    a ela, como a Anthropic recomenda."""
+    conteudo = [_bloco_imagem(img) for img in questao.imagens.all()]
+    conteudo.append({"type": "text", "text": _texto_questao(questao, prompt_texto)})
+    return [{"role": "user", "content": conteudo}]
 
 
 def _params_mensagem(questao, prompt, cache_prompt=False):

@@ -70,7 +70,9 @@ def aplicar_lote(request):
         messages.error(request, "Selecione ao menos uma questão.")
         return _redir(request)
 
-    questoes = Questao.objects.filter(pk__in=ids, disciplina__prova__user=request.user)
+    questoes = Questao.objects.filter(
+        pk__in=ids, disciplina__prova__user=request.user
+    ).prefetch_related("imagens")
     if _sem_quota(request, questoes, prompt):
         return _redir(request)
     resultado_ids = []
@@ -103,13 +105,17 @@ def gerar_comentarios(request):
 
     if todas_paginas and disciplina_id:
         disciplina = get_object_or_404(Disciplina, pk=disciplina_id, prova__user=request.user)
-        questoes = list(disciplina.questoes.all())
+        questoes = list(disciplina.questoes.prefetch_related("imagens"))
     else:
         ids = request.POST.getlist("questao_ids")
         if not ids:
             messages.error(request, "Selecione ao menos uma questão.")
             return _redir(request)
-        questoes = list(Questao.objects.filter(pk__in=ids, disciplina__prova__user=request.user))
+        questoes = list(
+            Questao.objects.filter(
+                pk__in=ids, disciplina__prova__user=request.user
+            ).prefetch_related("imagens")
+        )
 
     if not questoes:
         messages.error(request, "Selecione ao menos uma questão.")

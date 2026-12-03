@@ -1,16 +1,20 @@
+import base64
+import io
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.files.base import ContentFile
 from django.test import TestCase
 from django.urls import reverse
+from PIL import Image as PILImage
 
 from accounts.testing import SENHA_TESTE
 from exams.models import Disciplina, Prova
 from prompts.models import Prompt
-from questions.models import Questao, Topico
+from questions.models import ImagemQuestao, Questao, Topico
 
 from .models import ResultadoPrompt, TextoTopico
 from .services import (
@@ -23,6 +27,7 @@ from .services import (
     estimar_tokens_topicos,
     formatar_custo_usd,
     montar_conteudo_topico,
+    montar_mensagens,
     submeter_batch,
 )
 from .tasks import chave_topicos_erro, gerar_topicos, processar_lote
@@ -195,6 +200,97 @@ class ServicosIATests(BaseIATestCase):
         params = _params_mensagem(self.questao, self.prompt, cache_prompt=False)
         texto_user = params["messages"][0]["content"][-1]["text"]
         self.assertIn(self.prompt.texto, texto_user)
+
+
+def _png(largura, altura, cor=(0, 0, 0)):
+    buf = io.BytesIO()
+    PILImage.new("RGB", (largura, altura), cor).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class MensagensComImagensTests(BaseIATestCase):
+    """As figuras recortadas do PDF vão para a IA junto com o enunciado."""
+
+    def _imagem(self, png, ordem=0, questao=None):
+        return ImagemQuestao.objects.create(
+            questao=questao or self.questao,
+            ordem=ordem,
+            imagem=ContentFile(png, name="figura.png"),
+        )
+
+    def test_imagens_vao_em_ordem_antes_do_texto(self):
+        segunda, primeira = _png(20, 10, (255, 0, 0)), _png(10, 20, (0, 0, 255))
+        # Criadas fora de ordem: o envio segue `ordem`, não o id.
+        self._imagem(segunda, ordem=1)
+        self._imagem(primeira, ordem=0)
+
+        conteudo = montar_mensagens(self.questao, "instrução")[0]["content"]
+
+        self.assertEqual([b["type"] for b in conteudo], ["image", "image", "text"])
+        for bloco, png in zip(conteudo[:2], [primeira, segunda], strict=True):
+            self.assertEqual(
+                bloco["source"],
+                {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": base64.b64encode(png).decode("ascii"),
+                },
+            )
+        self.assertIn("instrução", conteudo[-1]["text"])
+
+    def test_lote_tambem_leva_as_imagens(self):
+        self._imagem(_png(10, 10))
+        params = _params_mensagem(self.questao, self.prompt, cache_prompt=True)
+        tipos = [b["type"] for b in params["messages"][0]["content"]]
+        self.assertEqual(tipos, ["image", "text"])
+
+    def test_estimar_tokens_soma_o_custo_das_imagens(self):
+        sem = estimar_tokens([self.questao], self.prompt)
+        self._imagem(_png(750, 100))  # 75.000 px ≈ 100 tokens
+        com = estimar_tokens([self.questao], self.prompt)
+        self.assertEqual(com - sem, 100)
+
+    def test_estimar_tokens_soma_cada_imagem_de_cada_questao(self):
+        outra = Questao.objects.create(disciplina=self.disc, numero=2, enunciado_md="x")
+        sem = estimar_tokens([self.questao, outra], self.prompt)
+        self._imagem(_png(750, 100))
+        self._imagem(_png(750, 200), ordem=1)
+        self._imagem(_png(750, 300), questao=outra)
+        com = estimar_tokens([self.questao, outra], self.prompt)
+        self.assertEqual(com - sem, 100 + 200 + 300)
+
+    def test_quota_bloqueia_pelo_custo_com_imagem(self):
+        sem_imagem = estimar_tokens([self.questao], self.prompt)
+        profile = self.user.profile
+        profile.quota_tokens_mes = sem_imagem  # cobre o texto, não a figura
+        profile.save()
+        self._imagem(_png(1000, 1000))
+
+        resp = self.client.post(
+            reverse("ai:aplicar", args=[self.questao.pk]),
+            {"prompt_id": self.prompt.pk},
+            follow=True,
+        )
+        self.assertFalse(ResultadoPrompt.objects.exists())
+        mensagens = [str(m) for m in resp.context["messages"]]
+        self.assertTrue(any("Quota de IA insuficiente" in m for m in mensagens))
+
+    @patch("ai.services.get_client")
+    def test_teto_de_gastos_considera_as_imagens(self, get_client):
+        # A API cobra a figura (1500x1500 = 3.000 tokens) na usage real; com
+        # o teto calculado só pelo texto, a 3ª questão seria cortada.
+        questoes = [self.questao] + [
+            Questao.objects.create(disciplina=self.disc, numero=n, enunciado_md="x") for n in (2, 3)
+        ]
+        for q in questoes:
+            self._imagem(_png(1500, 1500), questao=q)
+        _mock_stream(get_client, _resposta_fake(input_tokens=3200, output_tokens=900))
+        ids = [ResultadoPrompt.objects.create(questao=q, prompt=self.prompt).pk for q in questoes]
+
+        processar_lote(ids, usar_lote=False)
+
+        status = set(ResultadoPrompt.objects.values_list("status", flat=True))
+        self.assertEqual(status, {ResultadoPrompt.Status.CONCLUIDO})
 
 
 class ParametrosModeloTests(BaseIATestCase):

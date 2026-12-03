@@ -84,6 +84,7 @@ def processar_lote(resultado_ids, usar_lote=True):
         ResultadoPrompt.objects.select_related(
             "questao", "prompt", "questao__disciplina__prova__user"
         )
+        .prefetch_related("questao__imagens")
         .filter(pk__in=resultado_ids)
         .order_by("questao__numero")
     )

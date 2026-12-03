@@ -404,6 +404,45 @@ class DisciplinaCustoTopicosTests(TestCase):
         self.assertContains(resp, custo)
 
 
+class DisciplinaCustoAnaliseImagensTests(TestCase):
+    """A prévia de custo da análise (JS da página) recebe os tokens das
+    figuras, que também vão para a IA."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("ana", password=SENHA_TESTE)
+        prova = Prova.objects.create(user=self.user, nome="Concurso")
+        self.disc = Disciplina.objects.create(prova=prova, nome="Direito")
+        self.com_figura = Questao.objects.create(disciplina=self.disc, numero=1, enunciado_md="A")
+        self.sem_figura = Questao.objects.create(disciplina=self.disc, numero=2, enunciado_md="B")
+        # 750x100 px ≈ 100 tokens pela aproximação da Anthropic.
+        ImagemQuestao.objects.create(
+            questao=self.com_figura,
+            imagem=ContentFile(_png(750, 100, (0, 0, 0)), name="figura.png"),
+        )
+        self.client.force_login(self.user)
+
+    def _get(self):
+        return self.client.get(reverse("questions:disciplina", args=[self.disc.pk]))
+
+    def test_cada_questao_leva_os_tokens_das_suas_figuras(self):
+        html = self._get().content.decode()
+        self.assertRegex(html, rf'value="{self.com_figura.pk}"[^>]*data-img-tokens="100"')
+        self.assertRegex(html, rf'value="{self.sem_figura.pk}"[^>]*data-img-tokens="0"')
+
+    def test_total_das_pendentes_soma_as_figuras(self):
+        resp = self._get()
+        self.assertEqual(resp.context["total_tokens_imagens_pendentes"], 100)
+        self.assertContains(resp, "var TOTAL_TOKENS_IMAGENS_PENDENTES = 100;")
+
+    def test_questao_ja_analisada_sai_do_total(self):
+        ResultadoPrompt.objects.create(
+            questao=self.com_figura,
+            prompt=Prompt.objects.get(user__isnull=True),
+            status=ResultadoPrompt.Status.CONCLUIDO,
+        )
+        self.assertEqual(self._get().context["total_tokens_imagens_pendentes"], 0)
+
+
 class TopicosErroVisivelTests(TestCase):
     """Uma falha (ou o teto de gastos) na geração de tópicos precisa
     continuar visível numa visita normal à página, não só enquanto o
